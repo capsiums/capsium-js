@@ -13,7 +13,8 @@
     "build": "yarn workspaces foreach -At run build",
     "test": "yarn workspaces foreach -A run test",
     "lint": "yarn workspaces foreach -A run lint",
-    "typecheck": "yarn workspaces foreach -A run typecheck"
+    "typecheck": "yarn workspaces foreach -A run typecheck",
+    "check-bundle-budget": "node scripts/check-bundle-budget.mjs --build"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

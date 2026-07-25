@@ -37,3 +37,9 @@ jobs:
 
       - name: Build
         run: yarn build
+
+      - name: Check bundle budgets
+        # Only run on Node 24 to avoid duplicate work; the budget is
+        # independent of the runtime version.
+        if: ${{ matrix.node == 24 }}
+        run: yarn check-bundle-budget
