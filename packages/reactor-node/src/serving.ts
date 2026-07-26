@@ -32,6 +32,7 @@ import {
   type ResourceRoute,
 } from '@capsium/core';
 import { introspectionReport } from './introspection.js';
+import { Overlay } from './overlay.js';
 import type { LoadedPackage } from './loader.js';
 
 /** A fully-computed response (header names are lowercase). */
@@ -42,6 +43,7 @@ export interface ReactorResponse {
 }
 
 const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
+const DATA_API_PREFIX = '/api/v1/data/';
 const encoder = new TextEncoder();
 
 function json(status: number, value: unknown): ReactorResponse {
@@ -54,6 +56,33 @@ function json(status: number, value: unknown): ReactorResponse {
 
 function jsonError(status: number, message: string): ReactorResponse {
   return json(status, { error: message });
+}
+
+function parseJsonBody(body: Uint8Array): { value: Record<string, unknown> | null; error?: string } {
+  try {
+    const text = new TextDecoder().decode(body);
+    const parsed = JSON.parse(text);
+    if (parsed === null) return { value: null, error: 'request body must not be null' };
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { value: null, error: 'request body must be a JSON object' };
+    }
+    return { value: parsed as Record<string, unknown> };
+  } catch {
+    return { value: null, error: 'invalid JSON body' };
+  }
+}
+
+/** Parsed inner path for /api/v1/data/<dataset>[/<id>]. */
+function parseDataApiPath(pathname: string): { dataset: string; id: string | null } | null {
+  if (!pathname.startsWith(DATA_API_PREFIX)) return null;
+  const tail = pathname.slice(DATA_API_PREFIX.length);
+  if (tail.length === 0) return null;
+  const slash = tail.indexOf('/');
+  if (slash < 0) return { dataset: tail, id: null };
+  const dataset = tail.slice(0, slash);
+  const id = tail.slice(slash + 1);
+  if (id.length === 0 || id.includes('/')) return { dataset, id: null };
+  return { dataset, id };
 }
 
 function methodNotAllowed(method: string, pathname: string, allowed: readonly string[]): ReactorResponse {
@@ -85,22 +114,33 @@ class HeaderBag {
 
 export class ServingPipeline {
   private readonly resolver: RouteResolver;
+  private readonly overlay: Overlay | null;
 
   constructor(
     private readonly loaded: LoadedPackage,
     private readonly cacheControl: string,
+    overlay?: Overlay | null,
   ) {
     this.resolver = new RouteResolver(loaded.model.routes);
+    this.overlay = overlay ?? null;
   }
 
   /** Compute the response for one request (method already uppercased). */
-  serve(pathname: string, method: string): ReactorResponse {
+  serve(pathname: string, method: string, body?: Uint8Array): ReactorResponse {
     const endpoint = matchIntrospection(pathname);
     if (endpoint !== null) {
       if (!READ_METHODS.has(method)) {
         return methodNotAllowed(method, pathname, [...READ_METHODS]);
       }
       return json(200, introspectionReport(endpoint, this.loaded));
+    }
+
+    // Writable data API: /api/v1/data/<dataset>[/<id>]
+    if (this.overlay && pathname.startsWith(DATA_API_PREFIX)) {
+      const parsed = parseDataApiPath(pathname);
+      if (parsed) {
+        return this.serveDataApi(parsed.dataset, parsed.id, pathname, method, body);
+      }
     }
 
     const resolution = this.resolver.resolve(pathname, method);
@@ -213,7 +253,6 @@ export class ServingPipeline {
       return jsonError(404, `unknown dataset: ${route.dataset}`);
     }
     if (!isSchemaFileDataset(dataset)) {
-      // SQLite querying is out of scope for this reactor (as in swsws).
       return jsonError(501, `dataset kind not served by this reactor: ${route.dataset}`);
     }
     const layered = resolveLayeredPath(model.files, model.storage, dataset.source);
@@ -233,6 +272,82 @@ export class ServingPipeline {
       ]),
       body: served.body,
     };
+  }
+
+  /**
+   * Writable data API: /api/v1/data/<dataset>[/<id>]. Handles GET
+   * (collection + item), POST (append), PUT (replace), DELETE through
+   * the mount's Overlay. Returns a JSON response or a 403 when the
+   * package is read-only (metadata.readOnly).
+   */
+  private serveDataApi(
+    dataset: string,
+    id: string | null,
+    pathname: string,
+    method: string,
+    body?: Uint8Array,
+  ): ReactorResponse {
+    if (!this.overlay) {
+      return jsonError(501, 'writable overlay not configured');
+    }
+    if (this.loaded.model.metadata?.readOnly === true) {
+      return jsonError(403, `package is read-only`);
+    }
+
+    const { model } = this.loaded;
+    const dsConfig = model.storage?.storage.dataSets[dataset];
+    if (!dsConfig || !isSchemaFileDataset(dsConfig)) {
+      return jsonError(404, `unknown dataset: ${dataset}`);
+    }
+    const layered = resolveLayeredPath(model.files, model.storage, dsConfig.source);
+    const bytes = layered.kind === 'found' ? model.files.get(layered.path) : undefined;
+    if (!bytes) {
+      return jsonError(404, `dataset source missing: ${dsConfig.source}`);
+    }
+    const base = JSON.parse(new TextDecoder().decode(bytes)) as Array<Record<string, unknown>>;
+
+    // Collection operations: GET, POST.
+    if (id === null) {
+      if (method === 'GET' || method === 'HEAD') {
+        const items = this.overlay.items(dataset, base);
+        return json(200, items);
+      }
+      if (method === 'POST') {
+        const parsed = parseJsonBody(body ?? new Uint8Array());
+        if (!parsed.value) return jsonError(400, parsed.error ?? 'invalid body');
+        const result = this.overlay.append(dataset, base, parsed.value);
+        if (result.error) return jsonError(409, result.error);
+        const headers = new Map([
+          ['content-type', 'application/json'],
+          ['location', `${pathname}/${result.id}`],
+        ]);
+        return { status: 201, headers, body: encoder.encode(JSON.stringify(parsed.value)) };
+      }
+      return methodNotAllowed(method, pathname, ['GET', 'POST']);
+    }
+
+    // Item operations: GET, PUT, DELETE.
+    if (method === 'GET' || method === 'HEAD') {
+      const item = this.overlay.item(dataset, base, id);
+      if (!item) return jsonError(404, `no item ${id} in dataset ${dataset}`);
+      return json(200, item);
+    }
+    if (method === 'PUT') {
+      const parsed = parseJsonBody(body ?? new Uint8Array());
+      if (!parsed.value) return jsonError(400, parsed.error ?? 'invalid body');
+      const result = this.overlay.replace(dataset, base, id, parsed.value);
+      if (!result.ok) {
+        const status = result.error?.includes('does not match') ? 409 : 404;
+        return jsonError(status, result.error!);
+      }
+      return json(200, parsed.value);
+    }
+    if (method === 'DELETE') {
+      const result = this.overlay.delete(dataset, base, id);
+      if (!result.ok) return jsonError(404, result.error!);
+      return { status: 204, headers: new Map(), body: new Uint8Array() };
+    }
+    return methodNotAllowed(method, pathname, ['GET', 'PUT', 'DELETE']);
   }
 
   /**
