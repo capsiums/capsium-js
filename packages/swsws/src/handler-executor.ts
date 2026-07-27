@@ -9,7 +9,7 @@
  *   export default async (request: Request) => new Response('ok');
  *
  * Error mapping: missing module → 502, import failure → 502, no callable
- * entry export → 502, non-Response return → 502, handler exception → 500.
+ * entry export → 502, non-Response return → 502, handler exception → 502.
  *
  * SANDBOXING CAVEAT: a service worker has no real sandbox — handler code
  * runs with the worker's full privileges (same origin, Cache API, fetch).
@@ -106,7 +106,10 @@ export class HandlerExecutor {
     try {
       result = await entry(request);
     } catch (error) {
-      return textResponse(`handler ${route.handler} threw: ${messageOf(error)}`, 500);
+      // Per js#14: handler execution failures are 502 Bad Gateway
+      // (the upstream handler failed), not 500 Internal Server Error
+      // (which is reserved for genuine reactor-internal failures).
+      return textResponse(`handler ${route.handler} threw: ${messageOf(error)}`, 502);
     }
     if (!(result instanceof Response)) {
       return textResponse(`handler ${route.handler} did not return a Response`, 502);

@@ -36,6 +36,7 @@ import { matchIntrospection, RouteResolver, type IntrospectionEndpoint } from '.
 import { HandlerExecutor, type SourceImporter } from './handler-executor.js';
 import { jsonResponse, textResponse } from './responses.js';
 import { stripScopePrefix } from './scope.js';
+import { WritableOverlay } from './writable-overlay.js';
 import {
   Authenticator,
   type AuthPrincipal,
@@ -321,6 +322,76 @@ async function serveHandlerRoute(
   return applyResponseProcessing(response, route);
 }
 
+// --- Writable data API helpers ---
+
+// Singleton overlay for the SW's lifetime. In-memory only; the SW
+// may be killed by the browser. IndexedDB persistence is a follow-up.
+let _overlay: WritableOverlay | null = null;
+
+function getWritableOverlay(): WritableOverlay {
+  if (_overlay === null) _overlay = new WritableOverlay();
+  return _overlay;
+}
+
+const DATA_API_PREFIX = '/api/v1/data/';
+
+function parseDataApiItem(pathname: string, dataset: string): string | null {
+  const prefix = `${DATA_API_PREFIX}${dataset}/`;
+  if (!pathname.startsWith(prefix)) return null;
+  const id = pathname.slice(prefix.length);
+  return id.length > 0 && !id.includes('/') ? id : null;
+}
+
+async function serveWritableDataset(
+  dataset: string,
+  pathname: string,
+  request: Request,
+  baseBytes: Uint8Array,
+): Promise<Response> {
+  const overlay = getWritableOverlay();
+  const base = JSON.parse(new TextDecoder().decode(baseBytes)) as Array<Record<string, unknown>>;
+  const itemId = parseDataApiItem(pathname, dataset);
+  const method = request.method;
+
+  if (method === 'POST' && itemId === null) {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return textResponse('invalid JSON body', 400);
+    }
+    const result = overlay.append(dataset, base, body as Record<string, unknown>);
+    if (result.error) return textResponse(result.error, 409);
+    return jsonResponse({ ...body, id: result.id }, 201, {
+      Location: `${pathname}/${result.id}`,
+    });
+  }
+
+  if (method === 'PUT' && itemId !== null) {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return textResponse('invalid JSON body', 400);
+    }
+    const result = overlay.replace(dataset, base, itemId, body as Record<string, unknown>);
+    if (!result.ok) {
+      return textResponse(result.error!, result.error?.includes('does not match') ? 409 : 404);
+    }
+    return jsonResponse(body, 200);
+  }
+
+  if (method === 'DELETE' && itemId !== null) {
+    const result = overlay.delete(dataset, base, itemId);
+    if (!result.ok) return textResponse(result.error!, 404);
+    return new Response(null, { status: 204 });
+  }
+
+  if (method === 'GET' && itemId !== null) {
+    const item = overlay.item(dataset, base, itemId);
+    if (!item) return textResponse(`no item ${itemId} in dataset ${dataset}`, 404);
+    return jsonResponse(item, 200);
+  }
+
+  return textResponse(`method ${method} not allowed for this dataset path`, 405);
+}
+
 /** Handle one reactor request (fetch event) against the installed package. */
 export async function handleRequest(
   request: Request,
@@ -392,6 +463,32 @@ export async function handleRequest(
       if (bytes === undefined) {
         return textResponse(`dataset source missing from package: ${dataset.source}`, 404);
       }
+
+      // Writable data API: POST/PUT/DELETE on dataset routes go
+      // through the in-memory overlay. The overlay's op log matches
+      // Ruby/Lua/reactor-node shape; persistence is a follow-up.
+      const writeMethod = ['POST', 'PUT', 'DELETE'].includes(request.method);
+      if (writeMethod && installed.model.metadata?.readOnly !== true) {
+        return serveWritableDataset(
+          resolution.route.dataset,
+          pathname,
+          request,
+          bytes as Uint8Array,
+        );
+      }
+
+      // GET: serve from overlay (if mutations recorded) or base.
+      const overlay = getWritableOverlay();
+      const datasetName = resolution.route.dataset;
+      if (overlay.hasMutations(datasetName)) {
+        const base = JSON.parse(new TextDecoder().decode(bytes as Uint8Array)) as Array<Record<string, unknown>>;
+        const items = overlay.items(datasetName, base);
+        return new Response(JSON.stringify(items), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
       return new Response(bytes as BodyInit, {
         status: 200,
         headers: {

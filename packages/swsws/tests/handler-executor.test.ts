@@ -160,7 +160,7 @@ describe('HandlerExecutor (mocked module loader)', () => {
     expect(await response.text()).toContain('no callable default/fetch export');
   });
 
-  it('answers 500 when the handler throws', async () => {
+  it('answers 502 when the handler throws', async () => {
     const importSource: SourceImporter = async () => ({
       default: () => {
         throw new Error('boom');
@@ -173,7 +173,7 @@ describe('HandlerExecutor (mocked module loader)', () => {
       new Request('http://sw.local/x'),
       files,
     );
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(502);
     expect(await response.text()).toContain('boom');
   });
 
@@ -256,7 +256,7 @@ describe('handleRequest handler execution (real dynamic import via data: URL)', 
     expect(await response.text()).toContain('failed to import handler module');
   });
 
-  it('answers 500 when the imported handler rejects', async () => {
+  it('answers 502 when the imported handler rejects', async () => {
     const store = await storeWith(
       fixtureFiles('export default async () => { throw new Error("kaboom"); };'),
     );
@@ -264,7 +264,7 @@ describe('handleRequest handler execution (real dynamic import via data: URL)', 
       new Request('http://reactor.local/api/v1/echo', { method: 'POST' }),
       store,
     );
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(502);
     expect(await response.text()).toContain('kaboom');
   });
 });
