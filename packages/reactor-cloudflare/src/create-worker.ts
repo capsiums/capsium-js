@@ -29,6 +29,7 @@
 import { stripScopePrefix } from './scope.js';
 import { InstallRejection } from './errors.js';
 import { CachePackageStore, type InstalledPackage } from './store.js';
+import { R2PackageStore } from './r2-store.js';
 import { DEFAULT_CACHE_CONTROL, ServingPipeline } from './serving.js';
 import { WebCryptoHashProvider } from './webcrypto-hash-provider.js';
 import { WebCryptoSignatureProvider } from './webcrypto-signature-provider.js';
@@ -44,6 +45,12 @@ export interface CapsiumWorkerEnv {
   readonly PACKAGE_URL?: string;
   /** Path prefix the worker is mounted under (e.g. `/docs`); default `/`. */
   readonly PATH_PREFIX?: string;
+  /**
+   * R2 bucket binding for durable storage. When present, the worker
+   * uses R2PackageStore instead of CachePackageStore so installs
+   * survive isolate restarts without eviction risk.
+   */
+  readonly CAPSIUM_R2?: import('./r2-store.js').R2Bucket;
 }
 
 /** Minimal structural type of the Workers execution context. */
@@ -101,11 +108,24 @@ function bearerToken(request: Request): string | null {
 }
 
 export function createWorker(options: CreateWorkerOptions = {}): CapsiumWorker {
-  const store = new CachePackageStore(
-    options.cache ?? defaultCache(),
-    new WebCryptoHashProvider(),
-    new WebCryptoSignatureProvider(),
-  );
+  // The store is created lazily on first request: R2 is detected via
+  // env.CAPSIMUM_R2 at request time (the binding isn't available at
+  // module init). Falls back to CachePackageStore when R2 is absent.
+  let store: CachePackageStore | R2PackageStore | undefined;
+  const hashProvider = new WebCryptoHashProvider();
+  const signatureProvider = new WebCryptoSignatureProvider();
+
+  function getStore(env: CapsiumWorkerEnv): CachePackageStore | R2PackageStore {
+    if (store === undefined) {
+      const r2 = env.CAPSIUM_R2;
+      if (r2 !== undefined && r2 !== null) {
+        store = new R2PackageStore(r2, hashProvider, signatureProvider);
+      } else {
+        store = new CachePackageStore(options.cache ?? defaultCache(), hashProvider, signatureProvider);
+      }
+    }
+    return store;
+  }
 
   /**
    * One-time per-isolate init: restore the persisted install, then (when
@@ -114,7 +134,7 @@ export function createWorker(options: CreateWorkerOptions = {}): CapsiumWorker {
   let initPromise: Promise<InstalledPackage | undefined> | undefined;
   function initialize(env: CapsiumWorkerEnv): Promise<InstalledPackage | undefined> {
     initPromise ??= (async () => {
-      const restored = await store.restore();
+      const restored = await getStore(env).restore();
       if (restored !== undefined) {
         return restored;
       }
@@ -123,7 +143,7 @@ export function createWorker(options: CreateWorkerOptions = {}): CapsiumWorker {
         try {
           const response = await fetch(packageUrl);
           if (response.ok) {
-            return await store.install(new Uint8Array(await response.arrayBuffer()));
+            return await getStore(env).install(new Uint8Array(await response.arrayBuffer()));
           }
           console.error(`startup package fetch failed: HTTP ${response.status} (${packageUrl})`);
         } catch (error) {
@@ -167,7 +187,7 @@ export function createWorker(options: CreateWorkerOptions = {}): CapsiumWorker {
       return jsonResponse(400, { error: 'empty request body (expected a .cap archive)' });
     }
     try {
-      const installed = await store.install(capBytes);
+      const installed = await getStore(env).install(capBytes);
       return jsonResponse(200, {
         ok: true,
         name: installed.model.metadata.name,
@@ -201,7 +221,7 @@ export function createWorker(options: CreateWorkerOptions = {}): CapsiumWorker {
 
       const method = request.method.toUpperCase();
       const pipeline = new ServingPipeline(
-        store.current,
+        getStore(env).current,
         options.cacheControl ?? DEFAULT_CACHE_CONTROL,
       );
       const response = pipeline.serve(pathname, method);

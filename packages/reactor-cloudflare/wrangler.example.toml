@@ -1,0 +1,23 @@
+# wrangler.toml for @capsium/reactor-cloudflare with R2 persistence.
+#
+# Copy this to your project, configure the R2 bucket, then deploy:
+#   npx wrangler deploy
+#
+# The R2 binding replaces the default Cache API storage: installs
+# survive isolate restarts permanently (no eviction). The worker
+# auto-detects the binding — no code changes needed.
+
+name = "capsium-reactor"
+main = "src/worker.ts"
+compatibility_date = "2024-09-23"
+
+[vars]
+PACKAGE_URL = ""        # optional: URL of a .cap to install at startup
+INSTALL_TOKEN = ""      # optional: Bearer token for POST /__capsium/install
+PATH_PREFIX = ""        # optional: mount path prefix (e.g. "/docs")
+
+# R2 bucket for durable package storage.
+# Create the bucket first: npx wrangler r2 bucket create capsium-packages
+[[r2_buckets]]
+binding = "CAPSIUM_R2"
+bucket_name = "capsium-packages"
