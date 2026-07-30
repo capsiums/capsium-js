@@ -87,7 +87,17 @@ function unpackCap(capBytes: Uint8Array): Map<string, Uint8Array> {
   return files;
 }
 
-export class PackageStore {
+/**
+ * The narrow view of a PackageStore that the request pipeline actually
+ * depends on. The browser's full PackageStore implements install/restore
+ * against the Cache API; a Node server can satisfy the read-only contract
+ * with just `current`. Decouples the pipeline from persistence.
+ */
+export interface PackageStoreView {
+  readonly current: InstalledPackage | undefined;
+}
+
+export class PackageStore implements PackageStoreView {
   private installed: InstalledPackage | undefined;
 
   constructor(
