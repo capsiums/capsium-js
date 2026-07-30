@@ -42,7 +42,7 @@ import {
   type AuthPrincipal,
   type DeployAuthConfig,
 } from './auth/authenticator.js';
-import type { InstalledPackage, PackageStore } from './package-store.js';
+import type { InstalledPackage, PackageStoreView } from './package-store.js';
 
 /** Options for request handling (mainly test seams). */
 export interface HandleRequestOptions {
@@ -395,7 +395,7 @@ async function serveWritableDataset(
 /** Handle one reactor request (fetch event) against the installed package. */
 export async function handleRequest(
   request: Request,
-  store: PackageStore,
+  store: PackageStoreView,
   options: HandleRequestOptions = {},
 ): Promise<Response> {
   const rawPathname = new URL(request.url).pathname;

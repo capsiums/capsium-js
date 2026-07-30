@@ -34,7 +34,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@capsium/reactor-node@workspace:packages/reactor-node":
+"@capsium/reactor-node@workspace:^, @capsium/reactor-node@workspace:packages/reactor-node":
   version: 0.0.0-use.local
   resolution: "@capsium/reactor-node@workspace:packages/reactor-node"
   dependencies:
@@ -50,9 +50,13 @@ __metadata:
   resolution: "@capsium/swsws@workspace:packages/swsws"
   dependencies:
     "@capsium/core": "workspace:^"
+    "@capsium/packager": "workspace:^"
+    "@capsium/reactor-node": "workspace:^"
     "@types/bcryptjs": "npm:^3.0.0"
     bcryptjs: "npm:^3.0.3"
     fflate: "npm:^0.8.3"
+  bin:
+    swsws-server: src/bin/swsws-server.ts
   languageName: unknown
   linkType: soft
 
