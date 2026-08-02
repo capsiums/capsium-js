@@ -30,7 +30,7 @@ __metadata:
   dependencies:
     "@capsium/core": "workspace:^"
     fflate: "npm:^0.8.3"
-    miniflare: "npm:^4.20260722.0"
+    miniflare: "npm:^4.20260722.1"
   languageName: unknown
   linkType: soft
 
@@ -2208,9 +2208,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"miniflare@npm:^4.20260722.0":
-  version: 4.20260722.0
-  resolution: "miniflare@npm:4.20260722.0"
+"miniflare@npm:^4.20260722.1":
+  version: 4.20260722.1
+  resolution: "miniflare@npm:4.20260722.1"
   dependencies:
     "@cspotcode/source-map-support": "npm:0.8.1"
     sharp: "npm:0.35.2"
@@ -2220,7 +2220,7 @@ __metadata:
     youch: "npm:4.1.0-beta.10"
   bin:
     miniflare: bootstrap.js
-  checksum: 10c0/229139bece405cc4d277945644289db756ad84028d21622cb2c64bcfcd97f0fbde74ed07c11b8da39fdb1f7c6f28fee42bc97b86265334d4ba0f93a99001fef1
+  checksum: 10c0/04caa4b8a9087868a5287c10f9abe037e785cfd258176e67b9bdd341c408c8b3a8c330c863c0262e310b8da45887636cf03112ee033d8b2e13697cd364d2d0d0
   languageName: node
   linkType: hard
 
