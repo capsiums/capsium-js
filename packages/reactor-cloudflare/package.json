@@ -47,6 +47,6 @@
     "fflate": "^0.8.3"
   },
   "devDependencies": {
-    "miniflare": "^4.20260722.0"
+    "miniflare": "^4.20260722.1"
   }
 }
